@@ -115,9 +115,11 @@ fun Editor(vm: EditorViewModel) {
         ) {
             fun layersAt(frame: Int, tint: Color?) = vm.layers.forEachIndexed { i, layer ->
                 val t = layer.track.evaluate(frame)
+                // DrawTransform cannot see DrawScope.density, so read it here.
+                val unit = density * vm.zoom
                 withTransform({
                     translate(center.x + vm.pan.x, center.y + vm.pan.y)
-                    scale(density * vm.zoom, density * vm.zoom, Offset.Zero)
+                    scale(unit, unit, Offset.Zero)
                     translate(t.x, t.y)
                     rotate(t.rotation, Offset.Zero)
                     scale(t.scale, t.scale, Offset.Zero)
