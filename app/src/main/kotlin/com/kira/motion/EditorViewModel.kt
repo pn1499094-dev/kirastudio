@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntSize
 import com.kira.animation.*
 import java.io.File
 import kotlin.math.hypot
@@ -41,7 +42,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var playing by mutableStateOf(false)
     var selected by mutableIntStateOf(0)
     var tool by mutableStateOf(Tool.BRUSH)
-    var color by mutableStateOf(Color.White)
+    var color by mutableStateOf(Color(0xFF2B2140))
+    var fillColor by mutableStateOf<Color?>(null)
+    var editFill by mutableStateOf(false)
+    var grid by mutableStateOf(true)
+    var lightPaper by mutableStateOf(true)
+    var studio by mutableStateOf(true)
+    var panel by mutableIntStateOf(0)
+    var tab by mutableIntStateOf(1)
+    private var target: Uri? = null
+    var viewSize by mutableStateOf(IntSize.Zero)
+    private var pickedAt by mutableStateOf<Pair<Int, Int>?>(null)
     var brush by mutableFloatStateOf(6f)
     var opacity by mutableFloatStateOf(1f)
     var draft by mutableStateOf<Shape?>(null)
@@ -97,12 +108,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun once(change: (Project) -> Project) { end(); edit(change); end() }
 
     private fun Project.onLayer(change: (Layer) -> Layer) =
-        copy(layers = layers.mapIndexed { i, l -> if (i == selected) change(l) else l })
+        copy(layers = layers.mapIndexed { i, l -> if (i == selected && !l.locked) change(l) else l })
     private fun Project.onTrack(change: (Track) -> Track) = onLayer { it.copy(track = change(it.track)) }
 
     fun undo() { end(); history = history.undo(); clamp(); save() }
     fun redo() { end(); history = history.redo(); clamp(); save() }
-    private fun clamp() { playing = false; selected = selected.coerceAtMost(layers.lastIndex) }
+    private fun clamp() { playing = false; selected = selected.coerceAtMost(layers.lastIndex); pickedAt = null }
 
     fun seek(to: Int) { playing = false; frame = to.coerceIn(0, length - 1) }
     fun cycleFps() = once { it.copy(fps = when (it.fps) { 12 -> 24; 24 -> 30; 30 -> 60; else -> 12 }) }
@@ -114,13 +125,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun cycleEasing() = once { p -> p.onTrack { it.cycleEasing(frame) } }
     fun addLayer() { once { it.copy(layers = it.layers + Layer()) }; selected = layers.lastIndex }
     fun deleteLayer() {
-        once { p -> if (p.layers.size == 1) p else p.copy(layers = p.layers.filterIndexed { i, _ -> i != selected }) }
+        once { p -> if (p.layers.size == 1 || p.layers[selected].locked) p else p.copy(layers = p.layers.filterIndexed { i, _ -> i != selected }) }
         clamp()
     }
-    fun newProject() { once { Project() }; clamp(); frame = 0 }
+    fun newProject() { once { Project() }; clamp(); frame = 0; target = null }
 
     fun press(at: Point) {
-        if (!ready) return
+        if (!ready || !layers[selected].visible || layers[selected].locked) return
         playing = false
         val t = track.evaluate(frame)
         val p = t.toLocal(at)
@@ -133,13 +144,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         draft = when (tool) {
             Tool.BRUSH -> Shape(Kind.BRUSH, listOf(p), ink, width)
             Tool.LINE, Tool.RECT, Tool.ELLIPSE, Tool.POLYGON ->
-                Shape(Kind.valueOf(tool.name), listOf(p, p), ink, width, sides = sides.roundToInt())
+                Shape(Kind.valueOf(tool.name), listOf(p, p), ink, width, sides = sides.roundToInt(),
+                    fill = if (tool == Tool.LINE) null else fillColor?.copy(alpha = opacity)?.toArgb())
             else -> null
         }
         when (tool) {
             Tool.ERASER -> erase(p)
             Tool.FILL -> fill(p)
-            Tool.SELECT -> grab = pick(layers[selected].shapes, p, reach)
+            Tool.SELECT -> {
+                grab = pick(layers[selected].shapes, p, reach)
+                pickedAt = grab?.let { selected to it.shape }
+            }
             Tool.PEN -> anchor(p, width, reach)
             else -> Unit
         }
@@ -224,13 +239,46 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun resetView() { zoom = 1f; pan = Offset.Zero }
     fun finishPath() { penAt = null }
+
+    // The shape last touched with Select; style changes apply to it.
+    val pickedShape: Shape?
+        get() = pickedAt?.takeIf { tool == Tool.SELECT && it.first == selected }
+            ?.let { layers[selected].shapes.getOrNull(it.second) }
+    private fun restyle(change: (Shape) -> Shape) {
+        val at = pickedAt ?: return
+        if (pickedShape != null) edit { it.onShape(at.second, change) }
+    }
+    fun setStroke(c: Color) { color = c; restyle { it.copy(color = ink) } }
+    fun setFill(c: Color?) { fillColor = c; restyle { it.copy(fill = c?.copy(alpha = opacity)?.toArgb()) } }
+    fun setWidth(w: Float) { brush = w; restyle { it.copy(width = w) } }
+    fun setAlpha(a: Float) {
+        opacity = a
+        restyle { s -> s.copy(color = Color(s.color).copy(alpha = a).toArgb(), fill = s.fill?.let { Color(it).copy(alpha = a).toArgb() }) }
+    }
+
+    fun fit(density: Float) {
+        val (min, max) = project.bounds(frame) ?: return resetView()
+        val width = maxOf(max.x - min.x, 1f) * density
+        val height = maxOf(max.y - min.y, 1f) * density
+        zoom = (minOf(viewSize.width / width, viewSize.height / height) * 0.75f).coerceIn(0.25f, 8f)
+        pan = Offset(-(min.x + max.x) / 2, -(min.y + max.y) / 2) * (density * zoom)
+    }
     fun moveKey(from: Int, to: Int, value: Float) = edit { p -> p.onTrack { it.moveKey(graphProperty, from, to, value) } }
     fun setCurve(frame: Int, curve: Curve) = edit { p -> p.onTrack { it.setCurve(graphProperty, frame, curve) } }
     fun moveKeys(layer: Int, from: Int, to: Int) { selected = layer; once { p -> p.onTrack { it.moveKeys(from, to) } } }
 
     private val resolver get() = getApplication<Application>().contentResolver
 
+    fun renameProject(name: String) = once { it.copy(name = name) }
+    fun renameLayer(i: Int, name: String) = once { p -> p.editLayer(i) { it.copy(name = name) } }
+    fun toggleVisible(i: Int) = once { p -> p.editLayer(i) { it.copy(visible = !it.visible) } }
+    fun toggleLock(i: Int) = once { p -> p.editLayer(i) { it.copy(locked = !it.locked) } }
+    fun duplicateLayer(i: Int) { pickedAt = null; once { it.duplicateLayer(i) }; selected = (i + 1).coerceAtMost(layers.lastIndex) }
+    fun moveLayer(i: Int, by: Int) { pickedAt = null; once { it.moveLayer(i, by) }; selected = (i + by).coerceIn(layers.indices) }
+    fun saveAgain(): Boolean { saveAs(target ?: return false); return true }
+
     fun saveAs(uri: Uri) {
+        target = uri
         val snapshot = project
         viewModelScope.launch(io) {
             runCatching { resolver.openOutputStream(uri, "wt")!!.use { it.write(snapshot.encode().toByteArray()) } }
@@ -241,7 +289,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun open(uri: Uri) {
         viewModelScope.launch {
             runCatching { withContext(io) { resolver.openInputStream(uri)!!.use { decodeProject(it.readBytes().decodeToString()) } } }
-                .onSuccess { loaded -> error = null; once { loaded }; clamp(); frame = 0 }
+                .onSuccess { loaded -> error = null; target = null; once { loaded }; clamp(); frame = 0 }
                 .onFailure { error = "Could not open: ${it.message}" }
         }
     }
@@ -250,6 +298,6 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun fill(at: Point) = edit { p -> p.onLayer { l ->
         val top = l.shapes.indexOfLast { it.contains(at) }
-        l.copy(shapes = l.shapes.mapIndexed { i, s -> if (i == top) s.copy(fill = ink) else s })
+        l.copy(shapes = l.shapes.mapIndexed { i, s -> if (i == top) s.copy(fill = fillColor?.copy(alpha = opacity)?.toArgb() ?: ink) else s })
     } }
 }

@@ -93,9 +93,12 @@ data class History<T>(val present: T, val past: List<T> = emptyList(), val futur
     fun redo() = if (future.isEmpty()) this else History(future.first(), past + present, future.drop(1))
 }
 
-@Serializable data class Layer(val shapes: List<Shape> = emptyList(), val track: Track = Track().keyAll(0))
+@Serializable data class Layer(
+    val shapes: List<Shape> = emptyList(), val track: Track = Track().keyAll(0),
+    val name: String = "", val visible: Boolean = true, val locked: Boolean = false,
+)
 
-@Serializable data class Project(val version: Int = 1, val fps: Int = 24, val layers: List<Layer> = listOf(Layer())) {
+@Serializable data class Project(val version: Int = 1, val fps: Int = 24, val layers: List<Layer> = listOf(Layer()), val name: String = "Untitled") {
     init { require(layers.isNotEmpty() && fps > 0) { "Invalid project" } }
 }
 
@@ -131,3 +134,26 @@ fun pick(shapes: List<Shape>, p: Point, radius: Float): Pick? {
 
 /** Nearest frame for a touch at [x] on a timeline [width] wide. */
 fun frameAt(x: Float, width: Float, length: Int) = (x / width * (length - 1)).roundToInt().coerceIn(0, length - 1)
+
+fun Layer.label(index: Int): String = name.ifBlank { "Layer ${index + 1}" }
+fun Project.editLayer(i: Int, change: (Layer) -> Layer): Project =
+    copy(layers = layers.mapIndexed { j, l -> if (j == i) change(l) else l })
+fun Project.duplicateLayer(i: Int): Project =
+    copy(layers = layers.toMutableList().also { it.add(i + 1, layers[i].copy(name = layers[i].label(i) + " copy")) })
+fun Project.moveLayer(i: Int, by: Int): Project =
+    if (i + by !in layers.indices) this else copy(layers = layers.toMutableList().also { it.add(i + by, it.removeAt(i)) })
+
+fun Transform.toCanvas(p: Point): Point {
+    val angle = rotation * PI.toFloat() / 180f
+    return Point(x + (p.x * cos(angle) - p.y * sin(angle)) * scale, y + (p.x * sin(angle) + p.y * cos(angle)) * scale)
+}
+
+/** Min and max corners of everything visible at [frame]; null if nothing is drawn. */
+fun Project.bounds(frame: Int): Pair<Point, Point>? {
+    val points = layers.filter { it.visible }.flatMap { layer ->
+        val transform = layer.track.evaluate(frame)
+        layer.shapes.flatMap { shape -> shape.outline().map { transform.toCanvas(it) } }
+    }
+    if (points.isEmpty()) return null
+    return Point(points.minOf { it.x }, points.minOf { it.y }) to Point(points.maxOf { it.x }, points.maxOf { it.y })
+}

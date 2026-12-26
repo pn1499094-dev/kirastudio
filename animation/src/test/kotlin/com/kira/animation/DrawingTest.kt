@@ -79,4 +79,18 @@ class DrawingTest {
         assertEquals(40f, moved.value(Property.X, 12), 0.001f)
         assertEquals(0, moved.channels.getValue(Property.X).freeFrame(0, 12))
     }
+
+    @Test fun layerOperations() {
+        val project = Project(layers = listOf(Layer(name = "A"), Layer(name = "B")))
+        assertEquals(listOf("B", "A"), project.moveLayer(0, 1).layers.map { it.name })
+        assertEquals(listOf("A", "A copy", "B"), project.duplicateLayer(0).layers.map { it.name })
+    }
+
+    @Test fun boundsFollowLayerTransform() {
+        val p = Transform(10f, 0f, 90f, 2f).toCanvas(Point(1f, 0f))
+        assertEquals(10f, p.x, 0.001f)
+        assertEquals(2f, p.y, 0.001f)
+        assertEquals(Point(0f, 0f) to Point(10f, 10f), Project(layers = listOf(Layer(listOf(rect)))).bounds(0))
+        assertEquals(null, Project().bounds(0))
+    }
 }

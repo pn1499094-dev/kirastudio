@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kira.animation.*
 import kotlin.math.roundToInt
@@ -35,7 +37,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Ui.accent, background = Ui.bg, surface = Ui.bg)) {
                 Surface(Modifier.fillMaxSize()) { Editor(viewModel()) }
             }
         }
@@ -43,49 +45,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Editor(vm: EditorViewModel) {
-    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::saveAs) }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::open) }
-    LaunchedEffect(vm.playing, vm.fps) {
-        if (!vm.playing) return@LaunchedEffect
-        val start = vm.frame
-        val origin = withFrameNanos { it }
-        while (true) withFrameNanos { vm.frame = playbackFrame(start, it - origin, vm.fps, vm.length) }
-    }
-    Column(Modifier.safeDrawingPadding()) {
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            Action("Undo", vm.canUndo) { vm.undo() }
-            Action("Redo", vm.canRedo) { vm.redo() }
-            Tool.entries.forEach { tool ->
-                val label = tool.name.lowercase().replaceFirstChar { it.uppercase() }
-                if (vm.tool == tool) Button({ }) { Text(label) } else Action(label) { vm.tool = tool }
-            }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            Action(if (vm.playing) "Pause" else "Play") { vm.playing = !vm.playing }
-            Action("Previous") { vm.seek(vm.frame - 1) }
-            Action("Next") { vm.seek(vm.frame + 1) }
-            Action("Add key") { vm.addKey() }
-            Action("Delete key") { vm.deleteKey() }
-            Action("Copy") { vm.copy() }
-            Action("Paste", vm.canPaste) { vm.paste() }
-            Action("Easing") { vm.cycleEasing() }
-            Action(if (vm.graph) "Hide graph" else "Graph") { vm.graph = !vm.graph }
-            Action("Add layer") { vm.addLayer() }
-            Action("Delete layer", vm.layers.size > 1) { vm.deleteLayer() }
-            Action("${vm.fps} fps") { vm.cycleFps() }
-            Action("New project") { vm.newProject() }
-            Action("Open") { open.launch(arrayOf("*/*")) }
-            Action("Save as") { saveAs.launch("project.kira.json") }
-            Action(if (vm.onion) "Onion off" else "Onion skin") { vm.onion = !vm.onion }
-            Action("Reset view") { vm.resetView() }
-            Action("Timeline −", vm.timelineZoom > 1f) { vm.timelineZoom /= 2f }
-            Action("Timeline +", vm.timelineZoom < 8f) { vm.timelineZoom *= 2f }
-            if (vm.tool == Tool.PEN) Action("Finish path") { vm.finishPath() }
-        }
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+fun EditorCanvas(vm: EditorViewModel, modifier: Modifier) {
         Canvas(
-            Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color(0xFF2B2E36))
+            modifier.onSizeChanged { vm.viewSize = it }.clipToBounds().background(if (vm.lightPaper) Color(0xFFF6F2FA) else Color(0xFF2B2E36))
                 .pointerInput(Unit) {
                     fun centered(o: Offset) = o - Offset(size.width / 2f, size.height / 2f)
                     fun at(o: Offset) = ((centered(o) - vm.pan) / (density * vm.zoom)).let { Point(it.x, it.y) }
@@ -114,6 +76,7 @@ fun Editor(vm: EditorViewModel) {
                 }
         ) {
             fun layersAt(frame: Int, tint: Color?) = vm.layers.forEachIndexed { i, layer ->
+                if (!layer.visible) return@forEachIndexed
                 val t = layer.track.evaluate(frame)
                 // DrawTransform cannot see DrawScope.density, so read it here.
                 val unit = density * vm.zoom
@@ -131,33 +94,30 @@ fun Editor(vm: EditorViewModel) {
                     }
                 }
             }
+            if (vm.grid) {
+                val step = 32.dp.toPx() * vm.zoom
+                val line = Color(0x338B5CF6)
+                var x = (center.x + vm.pan.x) % step
+                while (x < size.width) { drawLine(line, Offset(x, 0f), Offset(x, size.height)); x += step }
+                var y = (center.y + vm.pan.y) % step
+                while (y < size.height) { drawLine(line, Offset(0f, y), Offset(size.width, y)); y += step }
+            }
             if (vm.onion && !vm.playing) for (offset in listOf(-2, -1, 1, 2)) {
                 val f = vm.frame + offset
                 if (f in 0 until vm.length) layersAt(f, if (offset < 0) Color(0x40FF6060) else Color(0x4060FF90))
             }
             layersAt(vm.frame, null)
         }
-        if (vm.graph) GraphEditor(vm) else if (vm.tool == Tool.MOVE) {
-            Knob("Rotation", vm.track.value(Property.ROTATION, vm.frame), -360f..360f, vm::end) { vm.set(Property.ROTATION, it) }
-            Knob("Scale", vm.track.value(Property.SCALE, vm.frame), 0.1f..4f, vm::end) { vm.set(Property.SCALE, it) }
-        } else {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-                swatches.forEach { c ->
-                    Box(
-                        Modifier.padding(4.dp).size(32.dp).background(c)
-                            .border(if (vm.color == c) 3.dp else 1.dp, Color.Gray).clickable { vm.color = c }
-                    )
-                }
-            }
-            Knob("Size", vm.brush, 1f..40f) { vm.brush = it }
-            if (vm.tool == Tool.POLYGON) Knob("Sides", vm.sides, 3f..12f) { vm.sides = it }
-            Knob("Opacity", vm.opacity, 0.1f..1f) { vm.opacity = it }
-        }
-        Knob("Frame", vm.frame.toFloat(), 0f..(vm.length - 1f)) { vm.seek(it.roundToInt()) }
-        if (!vm.graph) BoxWithConstraints(Modifier.fillMaxWidth()) {
+}
+
+@Composable
+fun Sequencer(vm: EditorViewModel) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth * vm.timelineZoom
-            Column(Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+                Ruler(vm, width)
                 vm.layers.forEachIndexed { i, layer ->
+                    Text(layer.label(i), Modifier.padding(start = 12.dp), fontSize = 10.sp)
                     Canvas(
                         Modifier.width(width)
                             .background(if (i == vm.selected) Color(0xFF2A2F3A) else Color.Transparent)
@@ -184,23 +144,22 @@ fun Editor(vm: EditorViewModel) {
                             }
                     ) {
                         val step = size.width / (vm.length - 1)
-                        layer.track.keyedFrames.forEach { drawCircle(layerColors[i % layerColors.size], 10f, Offset(it * step, center.y)) }
+                        layer.track.keyedFrames.forEach { diamond(Offset(it * step, center.y), layerColors[i % layerColors.size]) }
                         drawLine(Color.Red, Offset(vm.frame * step, 0f), Offset(vm.frame * step, size.height), 3f)
                     }
                 }
             }
         }
-    }
 }
 
 private fun DrawScope.drawNodes(shapes: List<Shape>, radius: Float) = shapes.filter { it.kind != Kind.BRUSH }.forEach { shape ->
     shape.points.forEachIndexed { i, p ->
         val anchor = Offset(p.x, p.y)
-        drawCircle(Color.Cyan, radius, anchor)
+        drawCircle(Color(0xFF7C4DDB), radius, anchor)
         val h = shape.handles.getOrNull(i)?.takeIf { it != Point(0f, 0f) } ?: return@forEachIndexed
         val tip = Offset(p.x + h.x, p.y + h.y)
-        drawLine(Color.Cyan, anchor, tip, radius / 3)
-        drawCircle(Color.White, radius * 0.8f, tip)
+        drawLine(Color(0xFF7C4DDB), anchor, tip, radius / 3)
+        drawCircle(Color(0xFFEC4899), radius * 0.8f, tip)
     }
 }
 
@@ -228,7 +187,7 @@ private fun Action(label: String, enabled: Boolean = true, onClick: () -> Unit) 
 }
 
 @Composable
-private fun Knob(label: String, value: Float, range: ClosedFloatingPointRange<Float>, done: () -> Unit = {}, onChange: (Float) -> Unit) {
+fun Knob(label: String, value: Float, range: ClosedFloatingPointRange<Float>, done: () -> Unit = {}, onChange: (Float) -> Unit) {
     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$label %.1f".format(value), Modifier.width(120.dp))
         Slider(value, onChange, valueRange = range, onValueChangeFinished = done)
