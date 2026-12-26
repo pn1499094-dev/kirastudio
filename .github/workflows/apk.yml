@@ -25,7 +25,15 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK và chạy test
-        run: gradle :app:assembleDebug :animation:test --continue
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug :animation:test --continue 2>&1 | tee build.log
+
+      - name: Hiện lỗi ở trang tổng quan
+        if: failure()
+        run: |
+          grep -E '^e: |FAILED' build.log > loi.txt || grep -A8 'What went wrong' build.log > loi.txt || true
+          head -n 10 loi.txt | sed 's/^/::error::/'
 
       - name: Lưu APK
         if: always()
